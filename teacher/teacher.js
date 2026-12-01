@@ -149,7 +149,7 @@ function render() {
   $$('.tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === T.tab)));
   const v = $('#view');
   const cd = classData();
-  ({ overview: renderOverview, items: renderItems, student: renderStudent, ws: renderWS, link: renderLink })[T.tab](v, cd);
+  ({ overview: renderOverview, report: renderReport, items: renderItems, student: renderStudent, ws: renderWS, link: renderLink })[T.tab](v, cd);
 }
 
 function renderOverview(v, cd) {
@@ -214,6 +214,123 @@ function islandTable(cd) {
     return `<tr><td>${isl.order}. ${esc(isl.name)}</td><td>${meter(pct(explored, P))} <span class="note">${explored} 人</span></td><td class="num">${tried.length} 人</td><td>${meter(pct(pass, P))} <span class="note">${pass} 人</span></td><td class="num">${avgBest} / ${T.content.rpgRules.questionsPerChallenge}</td></tr>`;
   });
   return `<div class="table-wrap"><table><thead><tr><th scope="col">島</th><th scope="col">完成 ${T.content.rpgRules.challengeNeed} 個探索</th><th scope="col">挑戰過的人</th><th scope="col">拿到島章</th><th scope="col">挑戰平均最佳</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
+// ---------- 學習分析（自動產生的文字報告） ----------
+// 每一題、每一個探索屬於哪一個學習重點
+const CONCEPTS = [
+  { key: 'compare', name: '兩首詩比較（時間、季節、光）', ids: ['q1-5', 'q1-6', 'q2-7', 'q4-4', 'q4-9', 'q4-10', 'dc-3', 'd2-4'],
+    tip: '用一張表把兩首詩對照講一次：時間（傍晚／夜晚）、季節（沒寫／春天）、光（夕陽餘光／月光）、聲音（人聲／鳥鳴）。' },
+  { key: 'art', name: '以聲寫靜、詩中有畫', ids: ['q1-3', 'q2-5', 'q4-3', 'q4-7', 'q4-8', 'd1-1', 'd4-1', 'd4-3'],
+    tip: '用學生自己的錯誤答案當討論題，例如「詩中有畫是不是詩寫在畫上？」「不寫聲音會不會更安靜？」，再請學生找出詩裡的聲音和光。' },
+  { key: 'words', name: '字詞意思與讀音', ids: ['q1-1', 'q1-2', 'q1-7', 'q2-4', 'q2-6', 'q3-1', 'q3-8', 'q3-9', 'd1-2', 'd1-3', 'd2-1', 'd2-2', 'd2-3'],
+    tip: '把答錯的字詞放回詩句裡朗讀，再用語譯對照（例如「復」＝又、「返景」＝夕陽的餘光、鹿柴的「柴」讀ㄓㄞˋ）。' },
+  { key: 'meaning', name: '詩意理解', ids: ['q1-8', 'q1-9', 'q2-8', 'q2-9', 'q2-10', 'q2-11', 'q3-10', 'q4-1', 'q4-6', 'd4-4'],
+    tip: '請學生用自己的話說出每一句詩的畫面，再和課本語譯比較。' },
+  { key: 'form', name: '詩的結構與背誦', ids: ['q3-11', 'd4-5', 'd1-4', 'dc-1'],
+    tip: '全班一起朗讀、數一數（四句、每句五字），再用詩句排序練習背誦。' },
+  { key: 'rhetoric', name: '修辭與句型', ids: ['q3-3', 'q3-6', 'q3-7', 'd3-1', 'd3-2', 'd3-3'],
+    tip: '多給幾個新例句讓學生判斷映襯（相反的事物放在一起）和「除了……也……」。' }
+];
+function itemLabel(id) {
+  const q = T.questions.find(x => x.id === id); if (q) return q.q;
+  const d = T.discs.find(x => x.id === id); if (d) return `${d.title}（探索）`;
+  const e = T.data && T.data.events.find(x => x.item === id && x.text);
+  return e ? `${e.text}（舊題）` : id;
+}
+function renderReport(v, cd) {
+  const ev = cd.ev;
+  const studs = cd.present;
+  if (!studs.length) { v.innerHTML = '<div class="empty">這段時間還沒有學生紀錄。</div>'; return; }
+  const rangeName = ($('#range').selectedOptions[0] || {}).textContent || '';
+  const times = ev.map(e => new Date(e.t)).filter(d => !isNaN(d)).sort((a, b) => a - b);
+  const mins = times.length ? Math.round((times[times.length - 1] - times[0]) / 60000) : 0;
+  // 每位學生每一題「第一次」的作答（題目）＋探索第一次的嘗試
+  const first = []; // {seat, name, id, ok, answer, type}
+  for (const st of studs) {
+    const seen = new Set();
+    for (const e of st.events) {
+      if ((e.type === 'answer' || e.type === 'discovery') && e.item && !seen.has(e.item)) {
+        seen.add(e.item);
+        first.push({ seat: st.seat, name: st.name, id: e.item, ok: !!e.ok, answer: e.answer, type: e.type, tries: Number(e.tries) || 1 });
+      }
+    }
+  }
+  const fq = first.filter(f => f.type === 'answer');
+  const rate = arr => arr.length ? Math.round(arr.filter(x => x.ok).length / arr.length * 100) : null;
+  const finals = ev.filter(e => e.type === 'final');
+  const finalPass = [...new Set(finals.filter(e => e.ok).map(e => `${e.seat}號${e.name}`))];
+  const ws = cd.ws.length, review = ev.filter(e => e.type === 'review').length;
+  // 學習重點掌握度
+  const conc = CONCEPTS.map(c => { const arr = first.filter(f => c.ids.includes(f.id)); return { ...c, n: arr.length, rate: rate(arr) }; }).filter(c => c.n);
+  conc.sort((a, b) => a.rate - b.rate);
+  // 題目：最需要再教（第一次答對率最低，至少 2 人作答優先）
+  const byItem = new Map();
+  for (const f of first) { const a = byItem.get(f.id) || []; a.push(f); byItem.set(f.id, a); }
+  const items = [...byItem.entries()].map(([id, arr]) => {
+    const wrong = new Map(); // 這段時間所有答錯的答案（含重答）
+    ev.filter(e => e.item === id && e.type === 'answer' && e.ok === false && e.answer).forEach(e => wrong.set(e.answer, (wrong.get(e.answer) || 0) + 1));
+    return { id, n: arr.length, rate: rate(arr), wrong: [...wrong.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2), avgTries: arr[0].type === 'discovery' ? (arr.reduce((s, x) => s + x.tries, 0) / arr.length) : null, type: arr[0].type };
+  });
+  const weak = items.filter(i => i.rate < 60).sort((a, b) => (b.n >= 2) - (a.n >= 2) || a.rate - b.rate || b.n - a.n).slice(0, 6);
+  const strong = items.filter(i => i.type === 'answer' && i.rate === 100 && i.n >= 2).sort((a, b) => b.n - a.n).slice(0, 6);
+  const guessy = items.filter(i => i.type === 'discovery' && i.avgTries >= 3).sort((a, b) => b.avgTries - a.avgTries);
+  // 個別學生
+  const notes = [];
+  for (const st of studs) {
+    const mine = first.filter(f => f.seat === st.seat && f.type === 'answer');
+    const r = rate(mine);
+    const out = [];
+    // 同一題重複選同一個錯答案
+    const rep = new Map();
+    st.events.filter(e => e.type === 'answer' && e.ok === false).forEach(e => { const k = e.item + '|' + e.answer; rep.set(k, (rep.get(k) || 0) + 1); });
+    const repeated = [...rep.entries()].filter(([, n]) => n >= 2);
+    const manyTries = st.events.filter(e => e.type === 'discovery' && Number(e.tries) >= 5);
+    const chal = st.events.filter(e => e.type === 'challenge');
+    const fails = chal.filter(e => !e.ok).length;
+    if (r != null && mine.length >= 4 && r < 60) out.push(`第一次就答對只有 ${r}%（${mine.length} 題）`);
+    if (repeated.length) out.push(`同一題重複選同一個錯答案（${repeated.map(([k, n]) => `「${k.split('|')[1]}」${n} 次`).slice(0, 2).join('、')}），可能沒讀題、用猜的`);
+    if (manyTries.length) out.push(`有探索關卡試了 5 次以上（${manyTries.map(e => `${e.text.split('：')[0]} ${e.tries} 次`).slice(0, 2).join('、')}）`);
+    if (fails >= 3) out.push(`島主挑戰沒過 ${fails} 次`);
+    const disc = st.events.filter(e => e.type === 'discovery').length;
+    const stMins = (() => { const ts = st.events.map(e => new Date(e.t)).sort((a, b) => a - b); return ts.length ? (ts[ts.length - 1] - ts[0]) / 60000 : 0; })();
+    if (disc >= 10 && stMins > 0 && stMins / disc < 0.7) out.push(`${Math.round(stMins)} 分鐘做完 ${disc} 個探索，速度很快，留意是不是只求完成`);
+    const good = [];
+    if (r != null && mine.length >= 6 && r >= 80) good.push(`第一次就答對 ${r}%`);
+    if (st.events.some(e => e.type === 'final' && e.ok)) good.push('通過最終挑戰');
+    const improve = T.islands.map(i => chal.filter(e => e.island === i.id).map(e => Number(e.score) || 0)).find(sc => sc.length >= 2 && sc[0] < sc[sc.length - 1]);
+    if (improve) good.push(`挑戰分數從 ${improve[0]} 分進步到 ${improve[improve.length - 1]} 分`);
+    notes.push({ st, r, n: mine.length, out, good });
+  }
+  const concern = notes.filter(x => x.out.length).sort((a, b) => b.out.length - a.out.length);
+  const shine = notes.filter(x => !x.out.length && x.good.length);
+  const pctBar = p => `<span class="meter"><i style="--w:${p}%"></i><b>${p}%</b></span>`;
+  v.innerHTML = `
+    <p class="note">分析範圍：<strong>${esc(rangeName)}</strong>・${studs.length} 位學生・${ev.length} 筆紀錄${times.length ? `・${fmtTime(times[0])}～${fmtTime(times[times.length - 1])}${mins <= 240 ? `（約 ${mins} 分鐘）` : ''}` : ''}。「第一次就答對」只看每位學生每一題的第一次作答，最能看出真正懂了沒有。</p>
+    <div class="kpis">
+      <div class="kpi"><b>${rate(fq) ?? '—'}${fq.length ? '%' : ''}</b><span>題目第一次就答對（${fq.length} 次作答）</span></div>
+      <div class="kpi"><b>${rate(first.filter(f => f.type === 'discovery')) ?? '—'}%</b><span>探索關卡一次就過</span></div>
+      <div class="kpi"><b>${finalPass.length}</b><span>通過最終挑戰${finalPass.length ? `：${esc(finalPass.join('、'))}` : ''}</span></div>
+      <div class="kpi"><b>${ws}</b><span>學習單份數${review ? `・總複習 ${review} 次` : ''}</span></div>
+    </div>
+    <h3>各學習重點的掌握度</h3>
+    <div class="table-wrap"><table><thead><tr><th>學習重點</th><th>第一次就答對</th><th>作答次數</th></tr></thead><tbody>
+      ${conc.map(c => `<tr><td>${esc(c.name)}</td><td>${pctBar(c.rate)}</td><td class="num">${c.n}</td></tr>`).join('')}</tbody></table></div>
+    <h3>✅ 學會了</h3>
+    ${strong.length ? `<ul>${strong.map(i => `<li>${esc(itemLabel(i.id))}（${i.n} 人全對）</li>`).join('')}</ul>` : '<p class="note">這段時間還沒有「2 人以上作答且全對」的題目。</p>'}
+    <h3>⚠️ 最需要再教</h3>
+    ${weak.length ? `<ul>${weak.map(i => `<li><strong>${esc(itemLabel(i.id))}</strong>：第一次答對 ${i.rate}%（${i.n} 人）${i.wrong.length ? `，學生選了 ${i.wrong.map(([a, n]) => `「${esc(a)}」${n > 1 ? `（${n} 次）` : ''}`).join('、')}` : ''}${i.avgTries ? `，平均試 ${i.avgTries.toFixed(1)} 次` : ''}</li>`).join('')}</ul>` : '<p class="note">沒有第一次答對率低於 60% 的題目。</p>'}
+    ${guessy.length ? `<p class="note">🔁 這些探索關卡平均要試 3 次以上，學生可能在換選項硬猜：${guessy.map(i => `${esc(itemLabel(i.id))}（平均 ${i.avgTries.toFixed(1)} 次）`).join('、')}。</p>` : ''}
+    <h3>👀 需要個別關心</h3>
+    ${concern.length ? `<ul>${concern.map(x => `<li><a href="#" data-stu="${x.st.seat}">${x.st.seat} 號 ${esc(x.st.name)}</a>：${x.out.map(esc).join('；')}${x.good.length ? `。但也${esc(x.good.join('、'))}` : ''}。</li>`).join('')}</ul>` : '<p class="note">沒有特別需要留意的學生。</p>'}
+    ${shine.length ? `<h3>🌟 表現亮眼</h3><ul>${shine.map(x => `<li>${x.st.seat} 號 ${esc(x.st.name)}：${esc(x.good.join('、'))}</li>`).join('')}</ul>` : ''}
+    <h3>💡 下一節課建議</h3>
+    <ol>${conc.filter(c => c.rate < 80).slice(0, 3).map(c => `<li><strong>${esc(c.name)}</strong>（第一次答對 ${c.rate}%）：${esc(c.tip)}</li>`).join('')}
+      ${!ws ? '<li>留 5 分鐘寫學習單，讓學生把想法寫出來（這段時間還沒有人交學習單）。</li>' : ''}</ol>
+    <p class="note">這份分析由系統依紀錄自動整理，人數少或時間短時僅供參考。</p>
+    <div class="row"><button class="btn sm ghost" type="button" id="rp-print">🖨️ 列印這份分析</button></div>`;
+  bindStudentLinks(v);
+  $('#rp-print', v).addEventListener('click', () => window.print());
 }
 
 function renderItems(v, cd) {
