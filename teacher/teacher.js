@@ -69,7 +69,7 @@ function setData(d) {
   $('#login').hidden = true; $('#setup').hidden = true; $('#dash').hidden = false;
   $('#demo-flag').hidden = !T.demo;
   if (T.demo && T.tab === 'link') T.tab = 'overview';
-  $('#loaded-at').textContent = `資料時間：${fmtTime(d.at)}${T.demo ? '（示範）' : ''}`;
+  $('#loaded-at').textContent = `資料時間：${fmtTime(d.at)}${T.demo ? '（示範）' : ''}　｜　島章、探索、挑戰、正確率只算所選時間內的紀錄；等級與學習分鐘是累計`;
   syncSize(); render();
 }
 function syncSize() {
@@ -82,10 +82,14 @@ function syncSize() {
 function classData() {
   const d = T.data, cls = T.cls;
   const sum = d.summary.filter(s => s.cls === cls);
-  const ev = d.events.filter(e => e.cls === cls).sort((a, b) => String(a.t).localeCompare(String(b.t)));
-  const ws = d.worksheets.filter(w => w.cls === cls);
+  const from = rangeStart();
+  const inRange = t => !from || new Date(t) >= from;
+  const ev = d.events.filter(e => e.cls === cls && inRange(e.t)).sort((a, b) => String(a.t).localeCompare(String(b.t)));
+  const ws = d.worksheets.filter(w => w.cls === cls && inRange(w.t));
   const bySeat = new Map();
   for (const s of sum) bySeat.set(s.seat, { ...s, answers: 0, right: 0, firstAns: new Map(), discTry1: 0, disc: 0, events: [], ws: [] });
+  // 只看某段時間：沒有這段時間紀錄的學生先拿掉，島章、探索、挑戰、學習單都只算這段時間
+  if (from) for (const [k, st] of bySeat) if (!ev.some(e => e.seat === k)) bySeat.delete(k);
   for (const e of ev) {
     let st = bySeat.get(e.seat);
     if (!st) { st = { cls, seat: e.seat, name: e.name, last: e.t, level: 1, exp: 0, stamps: '0/4', found: '0/0', best: '', final: '0', correctQ: 0, read: 0, worksheets: 0, minutes: 0, answers: 0, right: 0, firstAns: new Map(), discTry1: 0, disc: 0, events: [], ws: [] }; bySeat.set(e.seat, st); }
@@ -98,8 +102,17 @@ function classData() {
   for (const st of bySeat.values()) {
     const pass = new Set(st.events.filter(e => e.type === 'challenge' && e.ok).map(e => e.island));
     const disc = new Set(st.events.filter(e => e.type === 'discovery').map(e => e.item));
-    if (!/^\d+\/\d+$/.test(String(st.stamps))) st.stamps = `${pass.size}/${T.islands.length}`;
-    if (!/^\d+\/\d+$/.test(String(st.found))) st.found = `${disc.size}/${T.discs.length}`;
+    const discIds = new Set(T.discs.map(x => x.id));
+    const discNow = [...disc].filter(id => discIds.has(id)).length;
+    const okFrac = v => /^\d+\/\d+$/.test(String(v)) && Number(String(v).split('/')[0]) <= Number(String(v).split('/')[1]);
+    if (from || !okFrac(st.stamps)) st.stamps = `${pass.size}/${T.islands.length}`;
+    if (from || !okFrac(st.found)) st.found = `${discNow}/${T.discs.length}`;
+    if (from) {
+      const fin = st.events.filter(e => e.type === 'final');
+      st.final = fin.length ? Math.max(...fin.map(e => Number(e.score) || 0)) + (fin.some(e => e.ok) ? ' ✔通過' : '') : '0';
+      st.worksheets = st.ws.length;
+      st.best = T.islands.map(i => { const c = st.events.filter(e => e.type === 'challenge' && e.island === i.id); return c.length ? Math.max(...c.map(e => Number(e.score) || 0)) : '-'; }).join(' / ');
+    }
   }
   const size = Number($('#cls-size').value) || 0;
   const now = Date.now();
@@ -107,7 +120,7 @@ function classData() {
   const seats = new Set([...bySeat.keys(), ...Array.from({ length: size }, (_, i) => i + 1)]);
   for (const seat of [...seats].sort((a, b) => a - b)) {
     const st = bySeat.get(seat);
-    if (!st) { rows.push({ seat, absent: true, name: '', flags: [['bad', '⛔', '尚未登入']] }); continue; }
+    if (!st) { rows.push({ seat, absent: true, name: '', note: from ? '這段時間還沒有紀錄' : '尚未登入或還沒上傳紀錄', flags: [['bad', '⛔', from ? '這段時間沒紀錄' : '尚未登入']] }); continue; }
     const acc = pct(st.right, st.answers);
     const [sg] = st.stamps.split('/').map(Number);
     const [fd, ft] = st.found.split('/').map(Number);
@@ -122,6 +135,15 @@ function classData() {
   return { rows, ev, ws, present: rows.filter(r => !r.absent) };
 }
 
+// ---------- 時間範圍 ----------
+const V5_START = new Date('2026-11-25T15:05:00Z'); // 第 5 版（題目改版）上線時間：台灣時間 11/25 23:05
+function rangeStart() {
+  const r = $('#range') ? $('#range').value : 'all';
+  if (r === 'v5') return V5_START;
+  if (r === 'today') { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }
+  if (r === 'week') return new Date(Date.now() - 7 * 86400000);
+  return null;
+}
 // ---------- 畫面 ----------
 function render() {
   $$('.tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === T.tab)));
@@ -161,7 +183,7 @@ function renderOverview(v, cd) {
     <h3>全班名單 <small class="note">（點欄位名稱可以排序；點名字看個別學生）</small></h3>
     <div class="table-wrap"><table><thead><tr>${cols.map(([k, l]) => `<th scope="col" aria-sort="${T.sortKey === k ? (T.sortDir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" data-sort="${k}">${l}${T.sortKey === k ? (T.sortDir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('')}</tr></thead>
     <tbody>${rows.map(r => r.absent
-      ? `<tr class="absent"><td class="num">${r.seat}</td><td>—</td><td colspan="8">尚未登入或還沒上傳紀錄</td><td>${flagHtml(r.flags)}</td></tr>`
+      ? `<tr class="absent"><td class="num">${r.seat}</td><td>—</td><td colspan="8">${r.note}</td><td>${flagHtml(r.flags)}</td></tr>`
       : `<tr><td class="num">${r.seat}</td><td><a href="#" data-stu="${r.seat}">${esc(r.name)}</a></td><td class="num">Lv ${r.level}</td>
         <td>${meter(r.foundP, `探索 ${r.foundN}/${r.foundT}`)} <span class="note">${r.foundN}/${r.foundT}</span></td>
         <td class="num">${r.stampsN} / ${T.islands.length}</td><td>${r.answers ? meter(r.acc, `${r.right}/${r.answers} 題`) + ` <span class="note">${r.right}/${r.answers}</span>` : '<span class="note">還沒作答</span>'}</td>
@@ -386,6 +408,7 @@ async function init() {
   // 教師專用連結：teacher.html#e=<紀錄表網址>，打開一次就記住，之後只要輸入密碼
   try {
     const e = new URLSearchParams(location.hash.replace(/^#/, '')).get('e');
+    const r0 = new URLSearchParams(location.hash.replace(/^#/, '')).get('r'); if (r0) store.set('range', r0);
     if (e && EP_RE.test(e)) { $('#ep').value = e; store.set('ep', e); history.replaceState(null, '', location.pathname); }
   } catch (er) {}
   try { const pw = sessionStorage.getItem('shi2.teacher.pw'); if (pw) { $('#pw').value = pw; $('#remember').checked = true; } } catch (e) {}
@@ -394,6 +417,10 @@ async function init() {
   $$('[data-goto]').forEach(b => b.addEventListener('click', () => $('#' + b.dataset.goto).scrollIntoView({ behavior: 'smooth' })));
   $$('.tabs [data-tab]').forEach(b => b.addEventListener('click', () => { T.tab = b.dataset.tab; render(); }));
   $('#cls-pick').addEventListener('change', e => { T.cls = e.target.value; store.set('cls', T.cls); syncSize(); render(); });
+  // 時間範圍：網址 #r=v5 / today / week / all 可以直接指定，否則記住上次的選擇
+  try { const r = new URLSearchParams(location.hash.replace(/^#/, '')).get('r'); if (r) store.set('range', r); } catch (er) {}
+  $('#range').value = ['v5', 'today', 'week', 'all'].includes(store.get('range', 'v5')) ? store.get('range', 'v5') : 'v5';
+  $('#range').addEventListener('change', e => { store.set('range', e.target.value); if (T.data) render(); });
   $('#cls-size').addEventListener('change', e => { const n = Number(e.target.value); const s = store.get('sizes', {}); if (n >= 1 && n <= 99) s[T.cls] = n; else delete s[T.cls]; store.set('sizes', s); render(); });
   $('#reload').addEventListener('click', () => { if (T.demo) { setData(demoData()); return; } if (!T.pw) { $('#login').hidden = false; return; } $('#pw').value = T.pw; login(); });
   $('#export').addEventListener('click', exportCSV);
